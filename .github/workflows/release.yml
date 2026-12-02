@@ -3,11 +3,31 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag to build and publish (e.g. v1.4.3)
+        required: true
+        type: string
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
+      - name: Validate release tag
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          if [[ "$TAG" != v* ]] || ! git check-ref-format "refs/tags/$TAG"; then
+            echo "::error::Expected an existing release tag starting with v"
+            exit 1
+          fi
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag && format('refs/tags/{0}', inputs.tag) || github.sha }}
+          persist-credentials: false
       - uses: Swatinem/rust-cache@v2
       # - uses: dfinity/setup-dfx@main
       - name: Build canisters
@@ -32,8 +52,8 @@ jobs:
             cp "target/wasm32-unknown-unknown/release/$CAN.wasm" out/
             cp "src/$CAN/$CAN.did" "out/$CAN.did"
             WASM="out/$CAN.wasm"
-            ic-wasm $WASM -o $WASM metadata candid:service -f "out/$CAN.did" -v public
-            ic-wasm $WASM -o $WASM shrink
+            ic-wasm "$WASM" -o "$WASM" metadata candid:service -f "out/$CAN.did" -v public
+            ic-wasm "$WASM" -o "$WASM" shrink
             "$WASM_OPT" \
               -O3 \
               --enable-mutable-globals \
@@ -48,12 +68,13 @@ jobs:
               --inline-functions-with-loops \
               "$WASM" -o "$WASM.optimized"
             mv "$WASM.optimized" "$WASM"
-            gzip $WASM
+            gzip "$WASM"
             SHA256="$(sha256sum < "out/$CAN.wasm.gz" | sed 's/ .*$//g')"
-            echo $SHA256 > "out/$CAN.wasm.gz.$SHA256.txt"
+            echo "$SHA256" > "out/$CAN.wasm.gz.$SHA256.txt"
           done
           ls -lah out
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ inputs.tag || github.ref_name }}
           files: out/*
